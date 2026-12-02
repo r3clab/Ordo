@@ -12,7 +12,7 @@ pkgs.buildGoModule (finalAttrs: {
       (pkgs.lib.fileset.fileFilter (file: file.hasExt "go") ../.)
     ];
   };
-  vendorHash = "sha256-zQKpQF4PDEWHgJOQSTCUKnXVGJ4LelPbCakpiT/lp4w=";
+  vendorHash = "sha256-XH85cZDpO3igg38PHkzVsnRhPYrmHo3NWxMPWZ5iTxs=";
   env.CGO_ENABLED = "0";
   subPackages = [ "cmd/ordo" ];
   ldflags = [ "-X main.defaultSkopeo=${perSystem.nix2container.skopeo-nix2container}/bin/skopeo" ];
