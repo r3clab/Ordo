@@ -3,8 +3,8 @@ module github.com/r3clab/Ordo
 go 1.26.0
 
 require (
-	github.com/google/jsonschema-go v0.4.3
-	modernc.org/sqlite v1.63.0
+	github.com/google/jsonschema-go v0.4.4
+	modernc.org/sqlite v1.64.0
 )
 
 require (
