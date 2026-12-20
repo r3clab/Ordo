@@ -142,6 +142,18 @@ A retry streams its new attempt after a line on stderr.
 An interrupt cancels the job and exits 130.
 `ordo run` leaves the statuses below 125 to the container and exits 125 when it fails itself: misused, refused, unanswered, or when the job ends without a status of its own, being cancelled, skipped, blocked, timed out, or out of retries for worker failures.
 
+### Sandbox
+
+`ordo sandbox` runs `podman run` on this machine, in the foreground, with the network and services of a step, and needs no server:
+
+```sh
+ordo sandbox --job '{"network":{"allow":["pypi.org"]},"services":{"model":8317}}' --service model=127.0.0.1:8317 -- --rm -it registry.example/eval:v1 bash
+```
+
+`--job` takes `network` and `services` as a job does, and `--service` gives a service the address the server config would.
+The arguments after `--` go to `podman run`, whose terminal this stays.
+It exits with the status `podman run` exits with, or 125 when it failed itself.
+
 ## Monitor and control
 
 Open the [web UI](http://127.0.0.1:7331) to view workers, jobs, and collected logs.
