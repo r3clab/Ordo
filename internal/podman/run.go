@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/r3clab/Ordo/internal/guest"
 	"github.com/r3clab/Ordo/internal/pool"
 	"github.com/r3clab/Ordo/internal/spec"
 )
@@ -16,10 +17,66 @@ const (
 	ServerLabel  = "io.r3clab.ordo.server"
 )
 
+// proxyDir is where a container finds the socket of its network's proxy.
+const proxyDir = "/run/ordo-proxy"
+
 // Name derives the container name from the attempt, so a repeated launch cannot start a second container.
 func Name(attempt string) string { return "ordo-" + attempt }
 
 func SecretName(attempt, name string) string { return Name(attempt) + "-" + name }
+
+// ProxyUnit names the systemd unit of an attempt's proxy, which outlives the worker's SSH session as
+// the container does.
+func ProxyUnit(attempt string) string { return "ordo-proxy-" + attempt }
+
+// Service is where a container finds a service: the directory of its socket on the host, and the
+// loopback port that reaches it in the container.
+type Service struct {
+	Dir  string
+	Port int
+}
+
+// Link is what a container reaches beyond itself: its network, and the sockets on the host that
+// Ordo's init, mounted from Init, connects loopback ports to.
+type Link struct {
+	Network  spec.Network
+	Services map[string]Service
+	// Proxy is the socket directory of the proxy that serves the network's allowlist.
+	Proxy string
+	Init  string
+}
+
+// Args are the flags of podman run that make the link, and that have the init do what config asks.
+func (l Link) Args(config guest.Config) []string {
+	network := "--network=none"
+	if l.Network.Egress {
+		network = "--network=pasta"
+	}
+	args := []string{network}
+	config.Ports = map[int]string{}
+	// A directory mount, unlike a socket file mount, sees the socket recreated by a reconnected SSH forward.
+	for _, name := range slices.Sorted(maps.Keys(l.Services)) {
+		service := l.Services[name]
+		args = append(args, "--volume", service.Dir+":/services/"+name+":ro")
+		config.Ports[service.Port] = "/services/" + name + "/socket"
+	}
+	if l.Proxy != "" {
+		args = append(args, "--volume", l.Proxy+":"+proxyDir+":ro")
+		config.Ports[spec.ProxyPort] = proxyDir + "/socket"
+		address := "http://127.0.0.1:" + strconv.Itoa(spec.ProxyPort)
+		for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+			args = append(args, "--env", name+"="+address)
+		}
+		for _, name := range []string{"NO_PROXY", "no_proxy"} {
+			args = append(args, "--env", name+"=127.0.0.1,localhost")
+		}
+	}
+	if config.DisableASLR || len(config.Ports) > 0 {
+		data, _ := json.Marshal(config)
+		args = append(args, "--init", "--init-path", l.Init, "--env", guest.Env+"="+string(data))
+	}
+	return args
+}
 
 type Run struct {
 	Attempt string
@@ -27,15 +84,14 @@ type Run struct {
 	Image   string
 	spec.Command
 	pool.Allocation
-	spec.Sandbox
+	Env        map[string]string
+	Link       Link
 	Inputs     map[string]string
-	Services   map[string]string
 	Outputs    string
 	CDISpecDir string
 	Secrets    []string
 	Timeout    int64
-	// Init and Seccomp replace Podman's container init and seccomp profile when set.
-	Init    string
+	// Seccomp replaces Podman's seccomp profile with one under which the init can disable ASLR.
 	Seccomp string
 }
 
@@ -54,14 +110,6 @@ func (r Run) Argv() []string {
 	if r.Timeout > 0 {
 		args = append(args, "--timeout", strconv.FormatInt(r.Timeout, 10))
 	}
-	if r.Network == spec.Egress {
-		args = append(args, "--network=pasta")
-	} else {
-		args = append(args, "--network=none")
-	}
-	for _, capability := range r.CapAdd {
-		args = append(args, "--cap-add="+capability)
-	}
 	for _, name := range slices.Sorted(maps.Keys(r.Env)) {
 		args = append(args, "--env", name+"="+r.Env[name])
 	}
@@ -77,18 +125,13 @@ func (r Run) Argv() []string {
 	// host-wide, so a dump would go to the host's crash handler, never to /outputs, and only delay the
 	// task; the limit would otherwise be inherited from the worker's SSH session.
 	args = append(args, "--image-volume=ignore", "--log-driver=k8s-file", "--ulimit=core=0")
-	if r.Init != "" {
-		args = append(args, "--init", "--init-path", r.Init)
-	}
+	// The link follows the task's environment, whose variables of the same names it replaces.
+	args = append(args, r.Link.Args(guest.Config{DisableASLR: r.Seccomp != ""})...)
 	if r.Seccomp != "" {
 		args = append(args, "--security-opt", "seccomp="+r.Seccomp)
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.Inputs)) {
 		args = append(args, "--volume", r.Inputs[name]+":/inputs/"+name+":ro")
-	}
-	// A directory mount, unlike a socket file mount, sees the socket recreated by a reconnected SSH forward.
-	for _, name := range slices.Sorted(maps.Keys(r.Services)) {
-		args = append(args, "--volume", r.Services[name]+":/services/"+name+":ro")
 	}
 	args = append(args, "--volume", r.Outputs+":/outputs:rw")
 	for _, id := range r.GPUs {

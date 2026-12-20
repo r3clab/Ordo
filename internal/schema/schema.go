@@ -84,14 +84,6 @@ func variables() *jsonschema.Schema {
 	return &jsonschema.Schema{Type: "string", Pattern: spec.EnvNamePattern, Not: &jsonschema.Schema{Pattern: "^" + spec.ReservedEnvPrefix}}
 }
 
-func enum(values []string) []any {
-	out := make([]any, len(values))
-	for i, v := range values {
-		out[i] = v
-	}
-	return out
-}
-
 // The server resolves relative paths against nothing, so ordo submit makes them absolute first.
 const absolute = "^/"
 
@@ -128,13 +120,20 @@ func refineStep(s *jsonschema.Schema) {
 	at(s, "env", "{}").Pattern = spec.EnvValuePattern
 	at(s, "secrets").UniqueItems = true
 	at(s, "secrets").Items = variables()
-	at(s, "network").Enum = enum(spec.Networks())
-	at(s, "cap_add").UniqueItems = true
-	at(s, "cap_add", "[]").Enum = enum(spec.Capabilities())
-	for _, field := range []string{"services", "tags"} {
-		at(s, field).UniqueItems = true
-		at(s, field, "[]").Pattern = spec.NamePattern
-	}
+	domain := &jsonschema.Schema{Type: "string", Pattern: spec.DomainPattern, MaxLength: jsonschema.Ptr(spec.MaxDomainBytes)}
+	s.Properties["network"] = &jsonschema.Schema{OneOf: []*jsonschema.Schema{
+		{Type: "string", Enum: []any{"none", "egress"}},
+		{
+			Type:                 "object",
+			Properties:           map[string]*jsonschema.Schema{"allow": {Type: "array", Items: domain, MinItems: jsonschema.Ptr(1), UniqueItems: true}},
+			Required:             []string{"allow"},
+			AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
+		},
+	}}
+	port := &jsonschema.Schema{Type: "integer", Minimum: jsonschema.Ptr(float64(spec.MinServicePort)), Maximum: jsonschema.Ptr(float64(spec.MaxServicePort)), Not: &jsonschema.Schema{Const: jsonschema.Ptr[any](spec.ProxyPort)}}
+	s.Properties["services"] = &jsonschema.Schema{Type: "object", PropertyNames: names(), AdditionalProperties: port}
+	at(s, "tags").UniqueItems = true
+	at(s, "tags", "[]").Pattern = spec.NamePattern
 	at(s, "timeout_seconds").Minimum = jsonschema.Ptr(0.0)
 	at(s, "timeout_seconds").Maximum = jsonschema.Ptr(float64(spec.MaxTimeoutSeconds))
 }

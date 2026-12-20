@@ -36,10 +36,9 @@ export interface Spec {
   resources: Resources;
   inputs?: Record<string, string>;
   env?: Record<string, string>;
-  network?: string;
-  cap_add?: string[];
+  network?: "none" | "egress" | { allow: string[] };
   secrets?: string[];
-  services?: string[];
+  services?: Record<string, number>;
   timeout_seconds?: number;
   disable_aslr?: boolean;
   tags?: string[];

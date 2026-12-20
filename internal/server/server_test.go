@@ -509,11 +509,13 @@ func TestSecretsServicesAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := jobRequest(filepath.Join(dir, "agent"))
-	req.Sandbox = spec.Sandbox{Env: map[string]string{"MODE": "eval"}, Network: spec.Egress, CapAdd: []string{"NET_ADMIN"}}
-	req.Secrets, req.Services, req.Retry = []string{"TOKEN"}, []string{"model"}, RetryPolicy{Task: 2}
-	req.Entrypoint, req.Workdir = []string{"netlock", "agent"}, "/work"
+	req.Sandbox = spec.Sandbox{Env: map[string]string{"MODE": "eval"}, Network: spec.Network{Allow: []string{"pypi.org", "example.com"}}}
+	req.Secrets, req.Services, req.Retry = []string{"TOKEN"}, spec.Services{"model": 8317}, RetryPolicy{Task: 2}
+	req.Entrypoint, req.Workdir = []string{"wrap", "agent"}, "/work"
 	for name, change := range map[string]func(*Request){
-		"an unconfigured service":                           func(r *Request) { r.Services = []string{"other"} },
+		"an unconfigured service":                           func(r *Request) { r.Services = spec.Services{"other": 8317} },
+		"a service without a port":                          func(r *Request) { r.Services = spec.Services{"model": 0} },
+		"an allowlist of URLs":                              func(r *Request) { r.Network = spec.Network{Allow: []string{"https://pypi.org"}} },
 		"an unconfigured secret":                            func(r *Request) { r.Secrets = []string{"OTHER"} },
 		"a repeated secret":                                 func(r *Request) { r.Secrets = []string{"TOKEN", "TOKEN"} },
 		"a launch command beyond the remote argument limit": func(r *Request) { r.Args = []string{strings.Repeat("x", ssh.MaxCommand)} },
@@ -533,7 +535,7 @@ func TestSecretsServicesAndStop(t *testing.T) {
 	h := newFakeHost(s.id)
 	mustTick(t, s, workers[0], h)
 	launched := h.launches[0]
-	if !maps.Equal(launched.Secrets, map[string]string{"TOKEN": "hunter2\nline 2\n"}) || !slices.Equal(launched.Spec.Services, []string{"model"}) || launched.Spec.Network != spec.Egress || !slices.Equal(launched.Spec.Entrypoint, req.Entrypoint) || launched.Spec.Workdir != "/work" {
+	if !maps.Equal(launched.Secrets, map[string]string{"TOKEN": "hunter2\nline 2\n"}) || !maps.Equal(launched.Spec.Services, req.Services) || !slices.Equal(launched.Spec.Network.Allow, []string{"example.com", "pypi.org"}) || !slices.Equal(launched.Spec.Entrypoint, req.Entrypoint) || launched.Spec.Workdir != "/work" {
 		t.Fatalf("launch lost the sandbox or configured secret: %+v", launched)
 	}
 

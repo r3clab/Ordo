@@ -71,7 +71,7 @@ esac
 func fakes(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, script := range map[string]string{"systemd-run": fakeSystemdRun, "podman": fakePodman, "systemctl": "#!/bin/sh\nexit 3\n"} {
+	for name, script := range map[string]string{"systemd-run": fakeSystemdRun, "podman": fakePodman, "systemctl": "#!/bin/sh\nprintf '%s\\0' systemctl \"$@\" >> \"$ORDO_FAKE_LOG\"; printf '\\036' >> \"$ORDO_FAKE_LOG\"\nexit 3\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -109,7 +109,7 @@ func TestLaunchQuotesArgumentsAndKeepsSecretsOffArgv(t *testing.T) {
 	h := testHost(t)
 	l := Launch{
 		Attempt:    "a1",
-		Spec:       spec.Spec{Image: "sha256:" + strings.Repeat("a", 64), Inputs: map[string]string{"data": strings.Repeat("c", 64)}, Task: spec.Task{Command: spec.Command{Args: []string{"it's $HOME", "$(touch pwned)", "a\nb"}}, Services: []string{"model"}, TimeoutSeconds: 10, Sandbox: spec.Sandbox{Env: map[string]string{"MODE": "eval"}}}},
+		Spec:       spec.Spec{Image: "sha256:" + strings.Repeat("a", 64), Inputs: map[string]string{"data": strings.Repeat("c", 64)}, Task: spec.Task{Command: spec.Command{Args: []string{"it's $HOME", "$(touch pwned)", "a\nb"}}, Services: spec.Services{"model": 8317}, TimeoutSeconds: 10, Sandbox: spec.Sandbox{Env: map[string]string{"MODE": "eval"}, Network: spec.Network{Allow: []string{"pypi.org", "example.com"}}}}},
 		Allocation: pool.Allocation{CPUs: []int{0, 64}, MemoryMiB: 128},
 		Secrets:    map[string]string{"TOKEN": "hunter2\nline 2\n"},
 	}
@@ -118,8 +118,10 @@ func TestLaunchQuotesArgumentsAndKeepsSecretsOffArgv(t *testing.T) {
 		t.Fatalf("launch: %q, %v", id, err)
 	}
 	run := filepath.Join(h.StateDir, "runs", "a1")
-	want := podman.Run{Attempt: "a1", Server: "server1", Image: l.Spec.Image, Command: l.Spec.Command, Allocation: l.Allocation, Sandbox: l.Spec.Sandbox,
-		Inputs: map[string]string{"data": filepath.Join(h.StateDir, "trees", strings.Repeat("c", 64))}, Services: map[string]string{"model": filepath.Join(h.StateDir, "services", "model")},
+	digest, _ := self()
+	link := podman.Link{Network: l.Spec.Network, Services: map[string]podman.Service{"model": {Dir: filepath.Join(h.StateDir, "services", "model"), Port: l.Spec.Services["model"]}}, Proxy: filepath.Join(run, "proxy"), Init: filepath.Join(h.StateDir, "init", digest)}
+	want := podman.Run{Attempt: "a1", Server: "server1", Image: l.Spec.Image, Command: l.Spec.Command, Allocation: l.Allocation, Env: l.Spec.Env, Link: link,
+		Inputs:  map[string]string{"data": filepath.Join(h.StateDir, "trees", strings.Repeat("c", 64))},
 		Outputs: filepath.Join(run, "outputs"), CDISpecDir: filepath.Join(h.StateDir, "cdi"), Secrets: []string{"TOKEN"}, Timeout: 10 + backstop}
 	podmanCalls := calls(t, log, "podman")
 	if len(podmanCalls) != 3 || !slices.Equal(podmanCalls[1], append([]string{"--remote=false"}, want.Argv()...)) {
@@ -128,8 +130,20 @@ func TestLaunchQuotesArgumentsAndKeepsSecretsOffArgv(t *testing.T) {
 	if created, removed := podmanCalls[0], podmanCalls[2]; !slices.Equal(created[:5], []string{"--remote=false", "secret", "create", "--", "ordo-a1-TOKEN"}) || !slices.Equal(removed, []string{"--remote=false", "secret", "rm", "--", "ordo-a1-TOKEN"}) {
 		t.Fatalf("secret must exist only around podman run: %q", podmanCalls)
 	}
-	if scope := calls(t, log, "systemd-run")[0]; !slices.Contains(scope, "--scope") || !slices.Contains(scope, "--expand-environment=no") {
+	units := calls(t, log, "systemd-run")
+	if scope := units[1]; !slices.Contains(scope, "--scope") || !slices.Contains(scope, "--expand-environment=no") {
 		t.Fatalf("podman must run in its own scope without variable expansion: %q", scope)
+	}
+	proxy := units[0]
+	if at := slices.Index(proxy, "--"); slices.Contains(proxy, "--scope") || !slices.Contains(proxy, "--unit=ordo-proxy-a1") || !slices.Contains(proxy, "--property=Type=notify") ||
+		!slices.Equal(proxy[at+1:], []string{link.Init, ProxyCommand, filepath.Join(link.Proxy, "socket"), "pypi.org", "example.com"}) {
+		t.Fatalf("the allowlist needs a proxy unit that outlives the session before podman runs: %q", proxy)
+	}
+	if probes := calls(t, log, "systemctl"); len(probes) != 1 || !slices.Equal(probes[0], []string{"--user", "is-active", "--quiet", "ordo-proxy-a1"}) {
+		t.Fatalf("a repeated launch must keep the proxy an earlier one started: %q", probes)
+	}
+	if info, err := os.Stat(link.Proxy); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("proxy directory: %v", err)
 	}
 	if _, err := os.Stat("pwned"); err == nil {
 		t.Fatal("an argument reached a shell")
@@ -175,8 +189,8 @@ func TestLaunchDisablesASLRWithOrdoInitOnlyWhenAsked(t *testing.T) {
 			}
 			continue
 		}
-		if init < 1 || argv[init-1] != "--init" {
-			t.Fatalf("argv %q lacks --init", argv)
+		if init < 1 || argv[init-1] != "--init" || !slices.Contains(argv, `ORDO_INIT={"disable_aslr":true}`) {
+			t.Fatalf("argv %q lacks an init that disables ASLR", argv)
 		}
 		if info, err := os.Stat(argv[init+1]); err != nil || info.Mode().Perm() != 0o755 {
 			t.Fatalf("init %s: %v", argv[init+1], err)
@@ -196,26 +210,14 @@ func TestLaunchDisablesASLRWithOrdoInitOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-func TestInitDisablesASLRForTheTask(t *testing.T) {
-	if os.Getenv("ORDO_TEST_INIT") == "1" {
-		t.Fatal(Init([]string{"--", "cat", "/proc/self/personality"}))
-	}
-	if err := Init([]string{"--"}); err == nil {
-		t.Fatal("ran an empty command")
-	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestInitDisablesASLRForTheTask$")
-	cmd.Env = append(os.Environ(), "ORDO_TEST_INIT=1")
-	out, err := cmd.Output()
-	if got := strings.TrimSpace(string(out)); err != nil || got != "00040000" {
-		t.Fatalf("task personality %q: %v", got, err)
-	}
-}
-
-func TestRemoveDropsSecretsALaunchLeftBehind(t *testing.T) {
+func TestRemoveDropsSecretsAndTheProxyALaunchLeftBehind(t *testing.T) {
 	log := fakes(t)
 	h := testHost(t)
 	if err := h.Remove(context.Background(), "a1"); err != nil {
 		t.Fatal(err)
+	}
+	if stops := calls(t, log, "systemctl"); len(stops) != 1 || !slices.Equal(stops[0], []string{"--user", "stop", "--", "ordo-proxy-a1"}) {
+		t.Fatalf("proxy stops %q", stops)
 	}
 	var removed []string
 	for _, call := range calls(t, log, "podman") {
@@ -237,6 +239,14 @@ func TestCheckLaunchBoundsTheRemoteCommand(t *testing.T) {
 	task.Args = []string{strings.Repeat("'", ssh.MaxCommand/4)}
 	if err := c.CheckLaunch(task, nil); err == nil {
 		t.Fatal("accepted a launch command beyond the argument limit")
+	}
+	task.Args, task.Network = nil, spec.Network{Allow: []string{"pypi.org"}}
+	if err := c.CheckLaunch(task, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.StateDir = "/home/w/" + strings.Repeat("deep/", 12) + "ordo"
+	if err := c.CheckLaunch(task, nil); err == nil {
+		t.Fatal("accepted an allowlist whose proxy socket has no room for its path")
 	}
 }
 

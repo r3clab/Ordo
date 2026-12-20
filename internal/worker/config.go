@@ -93,6 +93,13 @@ func (c Config) cdiDir() string { return path.Join(c.StateDir, "cdi") }
 
 func (c Config) initPath(digest string) string { return path.Join(c.StateDir, "init", digest) }
 
+// ProxyCommand is the argument that has Ordo's executable serve an attempt's allowlist.
+const ProxyCommand = "__proxy"
+
+func (c Config) proxyDir(attempt string) string { return path.Join(c.runDir(attempt), "proxy") }
+
+func (c Config) proxySocket(attempt string) string { return path.Join(c.proxyDir(attempt), "socket") }
+
 func (c Config) seccompPath(digest string) string {
 	return path.Join(c.StateDir, "seccomp", digest+".json")
 }
@@ -129,8 +136,11 @@ func (c Config) CheckLaunch(t spec.Task, inputs []string) error {
 	for _, name := range t.Secrets {
 		secrets[name] = ""
 	}
-	aslr := aslrFiles{init: c.initPath(digest), seccomp: c.seccompPath(digest)}
-	script, _ := launchScript(c, Launch{Attempt: placeholder, Spec: s, Allocation: worst, Secrets: secrets}, placeholder, aslr)
+	if len(t.Network.Allow) > 0 && len(c.proxySocket(placeholder)) > maxSocketPath {
+		return fmt.Errorf("the state directory of %s is too deep for the socket of a network allowlist", c.Host)
+	}
+	files := guestFiles{init: c.initPath(digest), seccomp: c.seccompPath(digest)}
+	script, _ := launchScript(c, Launch{Attempt: placeholder, Spec: s, Allocation: worst, Secrets: secrets}, placeholder, files)
 	if err := ssh.CheckScript(script); err != nil {
 		return fmt.Errorf("arguments and environment are too long for %s: %w", c.Host, err)
 	}

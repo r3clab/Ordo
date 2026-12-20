@@ -32,9 +32,10 @@ func TestRequestSchemaMatchesValidation(t *testing.T) {
 	validate := validator(t, "request")
 	base := `"out":"/results/grep-1","resources":{"cores":2,"memory_mib":4096}`
 	for _, valid := range []string{
-		`{` + base + `,"image":"/nix/store/x.drv^*","args":["--max-time","1h"],"env":{"MODE":"eval"},"network":"egress","cap_add":["NET_ADMIN"],"timeout_seconds":3600,"retry":{"task":2,"infrastructure":0},"tags":["l40s"]}`,
+		`{` + base + `,"image":"/nix/store/x.drv^*","args":["--max-time","1h"],"env":{"MODE":"eval"},"network":"egress","services":{"model":8317},"timeout_seconds":3600,"retry":{"task":2,"infrastructure":0},"tags":["l40s"]}`,
 		`{` + base + `,"image":"/src#images.grep","secrets":["TOKEN"],"inputs":{"corpus":"/data"}}`,
-		`{` + base + `,"image":"/src#x","entrypoint":["netlock",""],"workdir":"/outputs"}`,
+		`{` + base + `,"image":"/src#x","entrypoint":["wrap",""],"workdir":"/outputs","network":{"allow":["pypi.org","files.pythonhosted.org"]}}`,
+		`{` + base + `,"image":"/src#x","network":"none","services":{}}`,
 		`{` + base + `,"image":"docker://registry:5000/org/eval:v1","disable_aslr":true}`,
 		`{"image":"/src#x","resources":{"cores":1,"memory_mib":1}}`,
 	} {
@@ -54,8 +55,16 @@ func TestRequestSchemaMatchesValidation(t *testing.T) {
 		`{` + base + `,"image":{}}`,
 		`{` + base + `,"image":{"archive":"/image.tar","id":"sha256:` + strings.Repeat("a", 64) + `"}}`,
 		`{` + base + `,"image":"/src#x","network":"host"}`,
-		`{` + base + `,"image":"/src#x","cap_add":["SYS_ADMIN"]}`,
-		`{` + base + `,"image":"/src#x","cap_add":["NET_ADMIN","NET_ADMIN"]}`,
+		`{` + base + `,"image":"/src#x","network":{"allow":[]}}`,
+		`{` + base + `,"image":"/src#x","network":{"allow":["PyPI.org"]}}`,
+		`{` + base + `,"image":"/src#x","network":{"allow":["pypi.org","pypi.org"]}}`,
+		`{` + base + `,"image":"/src#x","network":{"allow":["pypi.org"],"deny":["x.org"]}}`,
+		`{` + base + `,"image":"/src#x","network":["pypi.org"]}`,
+		`{` + base + `,"image":"/src#x","cap_add":["NET_ADMIN"]}`,
+		`{` + base + `,"image":"/src#x","services":["model"]}`,
+		`{` + base + `,"image":"/src#x","services":{"model":80}}`,
+		`{` + base + `,"image":"/src#x","services":{"model":3128}}`,
+		`{` + base + `,"image":"/src#x","services":{"bad name":8317}}`,
 		`{` + base + `,"image":"/src#x","env":{"1BAD":"x"}}`,
 		`{` + base + `,"image":"/src#x","env":{"NVIDIA_VISIBLE_DEVICES":"all"}}`,
 		`{` + base + `,"image":"/src#x","secrets":{"TOKEN":"x"}}`,

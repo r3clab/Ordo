@@ -83,6 +83,11 @@ It assumes `data/input.txt` exists and `/srv/eval#images.tools` provides a shell
   A tag is pinned to the digest it names when the job is submitted, so retries run the same image; each step's `image_origin` records both.
 - `resources` requests cores (CPUs from the worker's `cpus`), memory in MiB, and an optional GPU count.
 - `args` supplies arguments to the image's entrypoint, which an optional `entrypoint` replaces; `workdir` replaces its working directory with one that already exists, such as `/outputs`.
+- `network` is `"none"` unless a step gives `"egress"`, for an open network, or `{"allow": ["pypi.org"]}`, for these hosts and their subdomains alone.
+  An allowlist leaves the container without a network and points the proxy variables at an HTTP proxy that Ordo runs on the worker, as a unit of its user manager, so a program that ignores `HTTPS_PROXY` reaches nothing.
+  The proxy connects only to public addresses, so no allowed name leads to the worker itself or to its private network.
+- `services` gives services of the server config loopback ports in the container: with `{"model": 8317}` the step reaches `model` at `127.0.0.1:8317`, whatever its network.
+  Ports run from 1024 to 65535, and 3128 is the proxy's.
 
 For a single step, put its fields at the top level instead of using `steps`.
 Relative paths start where you run `ordo submit`.

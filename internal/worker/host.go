@@ -48,7 +48,7 @@ type Host struct {
 	mu sync.Mutex
 	// External deletion is possible, so a failed launch invalidates these presence probes.
 	present map[string]bool
-	aslr    sync.Mutex
+	install sync.Mutex
 }
 
 func New(c Config, run Runner, server string) *Host {
@@ -208,9 +208,12 @@ type Launch struct {
 
 // Podman copies each secret into the container it creates, so the secret files and Podman secrets
 // exist only while podman run does.
-func launchScript(c Config, l Launch, server string, aslr aslrFiles) (string, io.Reader) {
+func launchScript(c Config, l Launch, server string, files guestFiles) (string, io.Reader) {
 	run := c.runDir(l.Attempt)
-	r := podman.Run{Attempt: l.Attempt, Server: server, Image: l.Spec.Image, Command: l.Spec.Command, Allocation: l.Allocation, Sandbox: l.Spec.Sandbox, Outputs: path.Join(run, OutputsDir), CDISpecDir: c.cdiDir()}
+	r := podman.Run{Attempt: l.Attempt, Server: server, Image: l.Spec.Image, Command: l.Spec.Command, Allocation: l.Allocation, Env: l.Spec.Env, Outputs: path.Join(run, OutputsDir), CDISpecDir: c.cdiDir()}
+	if l.Spec.DisableASLR {
+		r.Seccomp = files.seccomp
+	}
 	if l.Spec.TimeoutSeconds > 0 {
 		r.Timeout = l.Spec.TimeoutSeconds + backstop
 	}
@@ -218,13 +221,22 @@ func launchScript(c Config, l Launch, server string, aslr aslrFiles) (string, io
 	for name, digest := range l.Spec.Inputs {
 		r.Inputs[name] = c.treeDir(digest)
 	}
-	r.Services = map[string]string{}
-	for _, name := range l.Spec.Services {
-		r.Services[name] = c.serviceDir(name)
+	r.Link = podman.Link{Network: l.Spec.Network, Services: map[string]podman.Service{}, Init: files.init}
+	for name, port := range l.Spec.Services {
+		r.Link.Services[name] = podman.Service{Dir: c.serviceDir(name), Port: port}
 	}
 	used := slices.AppendSeq([]string{c.imageMark(l.Spec.Image)}, maps.Values(r.Inputs))
 	// A task running as a non-root image user gets a subordinate UID, which must still write its outputs.
 	script := prelude() + "touch -c -- " + quoteAll(used) + "; mkdir -p -- " + ssh.Quote(r.Outputs) + "; chmod 777 -- " + ssh.Quote(r.Outputs) + "; "
+	if allow := l.Spec.Network.Allow; len(allow) > 0 {
+		r.Link.Proxy = c.proxyDir(l.Attempt)
+		// The proxy is a unit of its own, as a child of this session would end with it. Type=notify holds
+		// the launch until the proxy listens, and a repeated launch keeps the proxy an earlier one started.
+		unit := ssh.Quote(podman.ProxyUnit(l.Attempt))
+		script += "mkdir -p -- " + ssh.Quote(r.Link.Proxy) + "; chmod 755 -- " + ssh.Quote(r.Link.Proxy) + "; " +
+			"systemctl --user is-active --quiet " + unit + " || systemd-run --user --quiet --collect --property=Type=notify --property=Restart=on-failure --unit=" + unit + " $X -- " +
+			quoteAll(slices.Concat([]string{files.init, ProxyCommand, c.proxySocket(l.Attempt)}, allow)) + "; "
+	}
 	var stdin io.Reader
 	if len(l.Secrets) > 0 {
 		r.Secrets = slices.Sorted(maps.Keys(l.Secrets))
@@ -245,22 +257,16 @@ func launchScript(c Config, l Launch, server string, aslr aslrFiles) (string, io
 		_ = w.Close()
 		stdin = &archive
 	}
-	if l.Spec.DisableASLR {
-		r.Init, r.Seccomp = aslr.init, aslr.seccomp
-	}
 	return script + "pm " + quoteAll(r.Argv()), stdin
 }
 
 // A repeated launch of one attempt fails on the container name.
 func (h *Host) Launch(ctx context.Context, l Launch) (string, error) {
-	var aslr aslrFiles
-	if l.Spec.DisableASLR {
-		var err error
-		if aslr, err = h.aslrFiles(ctx); err != nil {
-			return "", err
-		}
+	files, err := h.guestFiles(ctx, l.Spec)
+	if err != nil {
+		return "", err
 	}
-	script, stdin := launchScript(h.Config, l, h.server, aslr)
+	script, stdin := launchScript(h.Config, l, h.server, files)
 	data, err := h.output(ctx, script, stdin)
 	if err != nil {
 		h.forget()
@@ -333,8 +339,10 @@ func (h *Host) Release(ctx context.Context, attempt string) error {
 	return h.run.Run(ctx, removeContainer(attempt), nil, nil, nil)
 }
 
-// A launch killed before its EXIT trap ran leaves its Podman secrets behind.
+// A launch killed before its EXIT trap ran leaves its Podman secrets behind. The proxy of an attempt
+// with an allowlist ends with its container; stopping a unit that never was fails, quietly.
 func removeContainer(attempt string) string {
 	return prelude() + "pm rm --force --ignore --time=0 -- " + ssh.Quote(podman.Name(attempt)) +
-		"; for x in $(podman --remote=false secret ls --format '{{.Name}}'); do case $x in " + ssh.Quote(podman.SecretName(attempt, "")) + "*) podman --remote=false secret rm -- \"$x\" >/dev/null ;; esac; done"
+		"; for x in $(podman --remote=false secret ls --format '{{.Name}}'); do case $x in " + ssh.Quote(podman.SecretName(attempt, "")) + "*) podman --remote=false secret rm -- \"$x\" >/dev/null ;; esac; done" +
+		"; systemctl --user stop -- " + ssh.Quote(podman.ProxyUnit(attempt)) + " 2>/dev/null || :"
 }

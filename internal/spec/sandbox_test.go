@@ -1,6 +1,7 @@
 package spec
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -9,9 +10,17 @@ import (
 func TestSandboxValidation(t *testing.T) {
 	large := strings.Repeat("x", MaxValueBytes+1)
 	for name, s := range map[string]Task{
-		"network":            {Sandbox: Sandbox{Network: "host"}},
-		"capability":         {Sandbox: Sandbox{CapAdd: []string{"SYS_ADMIN"}}},
-		"duplicate cap":      {Sandbox: Sandbox{CapAdd: []string{"NET_ADMIN", "NET_ADMIN"}}},
+		"allowed host":       {Sandbox: Sandbox{Network: Network{Allow: []string{"Example.com"}}}},
+		"allowed URL":        {Sandbox: Sandbox{Network: Network{Allow: []string{"https://example.com"}}}},
+		"allowed address":    {Sandbox: Sandbox{Network: Network{Allow: []string{"127.0.0.1"}}}},
+		"allowed number":     {Sandbox: Sandbox{Network: Network{Allow: []string{"1"}}}},
+		"allowed twice":      {Sandbox: Sandbox{Network: Network{Allow: []string{"example.com", "example.com"}}}},
+		"open allowlist":     {Sandbox: Sandbox{Network: Network{Egress: true, Allow: []string{"example.com"}}}},
+		"service name":       {Services: Services{"bad name": 8317}},
+		"service port":       {Services: Services{"model": 80}},
+		"proxy port":         {Services: Services{"model": ProxyPort}},
+		"shared port":        {Services: Services{"model": 8317, "store": 8317}},
+		"portless service":   {Services: Services{"model": 0}},
 		"env name":           {Sandbox: Sandbox{Env: map[string]string{"1X": ""}}},
 		"env NUL":            {Sandbox: Sandbox{Env: map[string]string{"X": "\x00"}}},
 		"env size":           {Sandbox: Sandbox{Env: map[string]string{"X": large}}},
@@ -29,9 +38,55 @@ func TestSandboxValidation(t *testing.T) {
 			t.Fatalf("%s: accepted invalid sandbox", name)
 		}
 	}
-	s := Task{Resources: Resources{Cores: 1, MemoryMiB: 128}, Sandbox: Sandbox{Network: "none", CapAdd: []string{"NET_ADMIN"}, Env: map[string]string{"A": "x=y"}}, Secrets: []string{"TOKEN", "OTHER"}, Command: Command{Entrypoint: []string{"netlock", ""}, Workdir: "/work"}}
+	s := Task{Resources: Resources{Cores: 1, MemoryMiB: 128}, Sandbox: Sandbox{Network: Network{Allow: []string{"pypi.org", "files.pythonhosted.org"}}, Env: map[string]string{"A": "x=y"}}, Secrets: []string{"TOKEN", "OTHER"}, Services: Services{"model": 8317, "store": 9000}, Command: Command{Entrypoint: []string{"wrap", ""}, Workdir: "/work"}}
 	if err := s.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNetworkJSON(t *testing.T) {
+	for text, want := range map[string]Network{
+		`"none"`:                 {},
+		`"egress"`:               {Egress: true},
+		`{"allow":["pypi.org"]}`: {Allow: []string{"pypi.org"}},
+	} {
+		var n Network
+		if err := json.Unmarshal([]byte(text), &n); err != nil || n.Egress != want.Egress || !slices.Equal(n.Allow, want.Allow) {
+			t.Fatalf("%s decoded to %+v: %v", text, n, err)
+		}
+		if data, _ := json.Marshal(n); string(data) != text {
+			t.Fatalf("%+v encoded to %s, not %s", n, data, text)
+		}
+	}
+	for _, text := range []string{`"host"`, `""`, `{"allow":[]}`, `{}`, `{"allow":["pypi.org"],"deny":[]}`, `["pypi.org"]`, `true`} {
+		if json.Unmarshal([]byte(text), new(Network)) == nil {
+			t.Fatalf("decoded %s", text)
+		}
+	}
+	if data, _ := json.Marshal(Sandbox{}); string(data) != `{}` {
+		t.Fatalf("a closed network changes the identity of a job that names none: %s", data)
+	}
+}
+
+func TestNetworkAllows(t *testing.T) {
+	n := Network{Allow: []string{"example.com"}}
+	for host, want := range map[string]bool{"example.com": true, "EXAMPLE.com.": true, "api.example.com": true, "notexample.com": false, "example.com.evil.org": false, "": false} {
+		if n.Allows(host) != want {
+			t.Fatalf("allowlist reaches %q: %v", host, !want)
+		}
+	}
+	if (Network{}).Allows("example.com") || !(Network{Egress: true}).Allows("example.com") {
+		t.Fatal("a network without an allowlist reaches all or nothing")
+	}
+}
+
+func TestServicesReadStateFromBeforePorts(t *testing.T) {
+	var s Services
+	if err := json.Unmarshal([]byte(`["model"]`), &s); err != nil || len(s) != 1 || s.Validate() == nil {
+		t.Fatalf("a list of names decoded to %v: %v", s, err)
+	}
+	if err := json.Unmarshal([]byte(`{"model":8317}`), &s); err != nil || s["model"] != 8317 {
+		t.Fatalf("ports decoded to %v: %v", s, err)
 	}
 }
 

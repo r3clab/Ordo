@@ -97,24 +97,34 @@
             }
           },
           "network": {
-            "type": "string",
-            "enum": [
-              "none",
-              "egress"
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "egress"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "allow": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 253,
+                      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+                    },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "allow"
+                ],
+                "additionalProperties": false
+              }
             ]
-          },
-          "cap_add": {
-            "type": [
-              "null",
-              "array"
-            ],
-            "items": {
-              "type": "string",
-              "enum": [
-                "NET_ADMIN"
-              ]
-            },
-            "uniqueItems": true
           },
           "disable_aslr": {
             "type": "boolean"
@@ -134,15 +144,19 @@
             "uniqueItems": true
           },
           "services": {
-            "type": [
-              "null",
-              "array"
-            ],
-            "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 65535,
+              "not": {
+                "const": 3128
+              }
+            },
+            "propertyNames": {
               "type": "string",
               "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
-            },
-            "uniqueItems": true
+            }
           },
           "timeout_seconds": {
             "type": "integer",
@@ -246,24 +260,34 @@
       }
     },
     "network": {
-      "type": "string",
-      "enum": [
-        "none",
-        "egress"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none",
+            "egress"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "allow": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 253,
+                "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "allow"
+          ],
+          "additionalProperties": false
+        }
       ]
-    },
-    "cap_add": {
-      "type": [
-        "null",
-        "array"
-      ],
-      "items": {
-        "type": "string",
-        "enum": [
-          "NET_ADMIN"
-        ]
-      },
-      "uniqueItems": true
     },
     "disable_aslr": {
       "type": "boolean"
@@ -283,15 +307,19 @@
       "uniqueItems": true
     },
     "services": {
-      "type": [
-        "null",
-        "array"
-      ],
-      "items": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 65535,
+        "not": {
+          "const": 3128
+        }
+      },
+      "propertyNames": {
         "type": "string",
         "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
-      },
-      "uniqueItems": true
+      }
     },
     "timeout_seconds": {
       "type": "integer",

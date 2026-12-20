@@ -12,14 +12,20 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/r3clab/Ordo/internal/guest"
 	"github.com/r3clab/Ordo/internal/ssh"
 	"github.com/r3clab/Ordo/internal/worker"
 )
 
 func main() {
-	if filepath.Base(os.Args[0]) == worker.InitName {
-		fmt.Fprintln(os.Stderr, "ordo init:", worker.Init(os.Args[1:]))
+	// Inside a container Ordo is the init, or the copy of it that serves the task's loopback ports.
+	switch filepath.Base(os.Args[0]) {
+	case guest.InitName:
+		fmt.Fprintln(os.Stderr, "ordo init:", guest.Init(os.Args[1:]))
 		os.Exit(127)
+	case guest.BridgeName:
+		fmt.Fprintln(os.Stderr, "ordo bridge:", guest.Bridge(os.Args[1:]))
+		os.Exit(1)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -47,9 +53,13 @@ var commands = map[string]func(context.Context, []string, io.Writer) error{
 }
 
 func dispatch(ctx context.Context, args []string, output io.Writer) error {
-	// Internal subprocesses: supervise SSH locally and execute worker operations remotely.
+	// Internal subprocesses: supervise SSH locally, and on a worker execute its operations or serve an
+	// attempt's network allowlist.
 	if len(args) > 1 && args[0] == "__ssh" {
 		return ssh.Supervise(ctx, args[1:])
+	}
+	if len(args) > 2 && args[0] == worker.ProxyCommand {
+		return serveProxy(ctx, args[1], args[2:])
 	}
 	if len(args) == 1 && args[0] == "worker" {
 		ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)

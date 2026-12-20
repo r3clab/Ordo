@@ -831,7 +831,7 @@ func (s *Server) secret(name string) (string, error) {
 }
 
 func (s *Server) checkConfig(c *settings, t spec.Task) error {
-	for _, name := range t.Services {
+	for name := range t.Services {
 		if _, ok := c.services[name]; !ok {
 			return fmt.Errorf("service %q is unknown; add it to \"services\" in the server config", name)
 		}

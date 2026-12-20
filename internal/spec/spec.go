@@ -60,7 +60,7 @@ type Task struct {
 	Resources Resources `json:"resources"`
 	Sandbox
 	Secrets        []string `json:"secrets,omitempty"`
-	Services       []string `json:"services,omitempty"`
+	Services       Services `json:"services,omitempty"`
 	TimeoutSeconds int64    `json:"timeout_seconds,omitempty"`
 	Tags           []string `json:"tags,omitempty"`
 }
@@ -81,9 +81,9 @@ func (s Task) Normalize() Task {
 	s.Entrypoint = slices.Clone(s.Entrypoint)
 	s.Args = slices.Clone(s.Args)
 	s.Env = maps.Clone(s.Env)
-	s.CapAdd = slices.Sorted(slices.Values(s.CapAdd))
+	s.Network.Allow = slices.Sorted(slices.Values(s.Network.Allow))
 	s.Secrets = slices.Sorted(slices.Values(s.Secrets))
-	s.Services = slices.Sorted(slices.Values(s.Services))
+	s.Services = maps.Clone(s.Services)
 	s.Tags = slices.Sorted(slices.Values(s.Tags))
 	return s
 }
@@ -112,8 +112,8 @@ func (s Task) Validate() error {
 			return err
 		}
 	}
-	if !ValidNameSet(s.Services) {
-		return errors.New("invalid or duplicate service name")
+	if err := s.Services.Validate(); err != nil {
+		return err
 	}
 	if !ValidNameSet(s.Tags) {
 		return errors.New("invalid or duplicate tag")

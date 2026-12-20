@@ -372,11 +372,6 @@ func (h *Host) validateLaunch(l Launch) error {
 			return err
 		}
 	}
-	for _, service := range l.Spec.Services {
-		if !spec.ValidName(service) {
-			return errors.New("invalid service name")
-		}
-	}
 	if len(l.Allocation.CPUs) != l.Spec.Resources.Cores || l.Allocation.MemoryMiB != l.Spec.Resources.MemoryMiB || len(l.Allocation.GPUs) != l.Spec.Resources.GPUs || !h.Fits(l.Spec.Resources) {
 		return errors.New("allocation does not match resources")
 	}
